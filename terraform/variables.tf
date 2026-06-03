@@ -8,7 +8,7 @@ variable "resource_prefix" {
     error_message = "Resource prefix must start with a letter, contain only alphanumeric characters and hyphens, end with alphanumeric character, and be 20 characters or less."
   }
 }
-
+#aws region
 variable "aws_region" {
   description = "AWS region for resources"
   type        = string
