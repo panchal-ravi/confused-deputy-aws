@@ -87,34 +87,38 @@ resource "aws_security_group" "alb_sg" {
   }
 }
 
-# Security group rule to allow ALB to access bastion on port 8501
+# Security group rule to allow ALB to access bastion on port 8080
 resource "aws_security_group_rule" "bastion_from_alb" {
   type                     = "ingress"
-  from_port                = 8501
-  to_port                  = 8501
+  from_port                = 8080
+  to_port                  = 8080
   protocol                 = "tcp"
   source_security_group_id = aws_security_group.alb_sg.id
   security_group_id        = aws_security_group.bastion.id
-  description              = "HTTP access from ALB on port 8501"
+  description              = "HTTP access from ALB on port 8080"
 }
 
 # Target group for bastion host
 resource "aws_lb_target_group" "bastion_tg" {
-  name     = "${var.name_prefix}-bastion-tg"
-  port     = 8501
+  name     = "${var.name_prefix}-bastion-tg-8080"
+  port     = 8080
   protocol = "HTTP"
   vpc_id   = var.vpc_id
+
+  lifecycle {
+    create_before_destroy = true
+  }
 
   health_check {
     enabled             = true
     healthy_threshold   = 2
     interval            = 30
     matcher             = "200"
-    path                = "/"
+    path                = "/health"
     port                = "traffic-port"
     protocol            = "HTTP"
-    timeout             = 5
-    unhealthy_threshold = 2
+    timeout             = 10
+    unhealthy_threshold = 5
   }
 
   tags = merge(var.tags, {
@@ -126,7 +130,7 @@ resource "aws_lb_target_group" "bastion_tg" {
 resource "aws_lb_target_group_attachment" "bastion_attachment" {
   target_group_arn = aws_lb_target_group.bastion_tg.arn
   target_id        = aws_instance.bastion.id
-  port             = 8501
+  port             = 8080
 }
 
 # Application Load Balancer
@@ -175,15 +179,54 @@ resource "aws_lb_listener" "http" {
   }
 }
 
+# IAM policy for ECR access
+data "aws_iam_policy_document" "ecr_policy" {
+  statement {
+    effect = "Allow"
+    actions = [
+      "ecr:GetAuthorizationToken",
+      "ecr:BatchCheckLayerAvailability",
+      "ecr:GetDownloadUrlForLayer",
+      "ecr:BatchGetImage"
+    ]
+    resources = ["*"]
+  }
+}
+
+resource "aws_iam_policy" "ecr_policy" {
+  name        = "${var.name_prefix}-ecr-access"
+  description = "Policy to allow ECR access for pulling Docker images"
+  policy      = data.aws_iam_policy_document.ecr_policy.json
+
+  tags = merge(var.tags, {
+    Name = "${var.name_prefix}-ecr-policy"
+  })
+}
+
 # IAM policy for Bedrock access
 data "aws_iam_policy_document" "bedrock_policy" {
   statement {
     effect = "Allow"
     actions = [
       "bedrock:InvokeModel",
-      "bedrock:InvokeModelWithResponseStream"
+      "bedrock:InvokeModelWithResponseStream",
+      "bedrock:ListFoundationModels"
     ]
-    resources = ["*"]
+    resources = [
+      "arn:aws:bedrock:eu-central-1:${var.aws_account_id}:inference-profile/eu.amazon.nova-pro-v1:0",
+      "arn:aws:bedrock:eu-west-3:${var.aws_account_id}:inference-profile/eu.amazon.nova-pro-v1:0",
+      "arn:aws:bedrock:eu-west-1:${var.aws_account_id}:inference-profile/eu.amazon.nova-pro-v1:0",
+      "arn:aws:bedrock:eu-north-1:${var.aws_account_id}:inference-profile/eu.amazon.nova-pro-v1:0",
+      "arn:aws:bedrock:eu-west-3::foundation-model/amazon.nova-pro-v1:0",
+      "arn:aws:bedrock:eu-west-1::foundation-model/amazon.nova-pro-v1:0",
+      "arn:aws:bedrock:eu-central-1::foundation-model/amazon.nova-pro-v1:0",
+      "arn:aws:bedrock:eu-north-1::foundation-model/amazon.nova-pro-v1:0",
+      "arn:aws:bedrock:eu-central-1::foundation-model/amazon.nova-lite-v1:0",
+      "arn:aws:bedrock:eu-central-1::foundation-model/amazon.nova-micro-v1:0",
+      "arn:aws:bedrock:eu-central-1::foundation-model/anthropic.claude-3-5-sonnet-20240620-v1:0",
+      "arn:aws:bedrock:eu-central-1::foundation-model/anthropic.claude-3-sonnet-20240229-v1:0",
+      "arn:aws:bedrock:eu-central-1::foundation-model/anthropic.claude-3-haiku-20240307-v1:0"
+    ]
   }
 }
 
@@ -217,6 +260,12 @@ resource "aws_iam_role" "bastion_role" {
   tags = merge(var.tags, {
     Name = "${var.name_prefix}-bastion-role"
   })
+}
+
+# Attach ECR policy to bastion role
+resource "aws_iam_role_policy_attachment" "bastion_ecr_policy" {
+  role       = aws_iam_role.bastion_role.name
+  policy_arn = aws_iam_policy.ecr_policy.arn
 }
 
 # Attach Bedrock policy to bastion role

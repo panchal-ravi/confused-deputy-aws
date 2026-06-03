@@ -3,7 +3,7 @@ set -e
 # Update and install dependencies
 
 sudo apt-get update -y
-sudo apt-get install -y gnupg unzip curl wget jq
+sudo apt-get install -y gnupg unzip curl wget jq git nginx
 
 # Install Docker (official instructions for Ubuntu 22.04)
 sudo apt-get install -y ca-certificates apt-transport-https software-properties-common lsb-release
@@ -89,3 +89,42 @@ echo "Products collection initialized successfully!"
 
 # Clean up
 rm /tmp/init_collection.js
+
+# Configure nginx to listen on 8080 and proxy to internal services
+sudo tee /etc/nginx/sites-available/products >/dev/null <<'NGINX'
+server {
+    listen 8080 default_server;
+    listen [::]:8080 default_server;
+
+    # Health endpoint for ALB
+    location = /health {
+        return 200 'OK';
+        add_header Content-Type text/plain;
+    }
+
+    # ProductsWeb (Streamlit) running on 127.0.0.1:8501
+    location / {
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_pass http://127.0.0.1:8501/;
+    }
+
+    # ProductsAgent API on 127.0.0.1:8001
+    location /api/agent/ {
+        proxy_set_header Host $host;
+        proxy_pass http://127.0.0.1:8001/;
+    }
+
+    # ProductsMCP API on 127.0.0.1:8000
+    location /api/mcp/ {
+        proxy_set_header Host $host;
+        proxy_pass http://127.0.0.1:8000/;
+    }
+}
+NGINX
+
+sudo rm -f /etc/nginx/sites-enabled/default
+sudo ln -sf /etc/nginx/sites-available/products /etc/nginx/sites-enabled/products
+sudo systemctl enable --now nginx
